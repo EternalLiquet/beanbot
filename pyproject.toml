@@ -3,7 +3,7 @@ name = "beanbot"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-  "discord.py>=2.3.2",
+  "discord.py>=2.4",
   "python-dotenv>=1.0.1",
   "pydantic>=2.8.0",
   "pydantic-settings>=2.4.0",

@@ -13,8 +13,21 @@ New menus use Discord components. An administrator runs `%rolesetting [label]`, 
 roles at once, and Beanbot publishes a persistent multi-select. A member can then toggle several
 roles in one interaction.
 
+To edit an existing dropdown, copy its message link and run
+`%rolemenuedit <message-link-or-ID> [new label]` in the same channel, or use `/rolemenuedit`.
+The picker starts with the menu's existing server roles selected. Add or remove roles and press
+**Save**, or use **Cancel** to discard the draft. To rename a menu, supply the new label and
+press **Save**. Editing changes future choices on the original message. Members keep roles
+they already have. Migrated emoji-reaction messages continue to use the legacy handler.
+
+Only the person who opened the five-minute editor can save it. BeanBot rechecks Manage Roles
+and role hierarchy at save time. If another administrator saved first, reopen the editor to
+review their changes. Each save updates the existing MongoDB record before publishing to Discord.
+If Discord cannot update the post, restore channel access and reopen the editor to retry.
+Member selections are checked against the stored role list, including while a post needs repair.
+
 At startup Beanbot fetches every stored select-menu message. If the message exists but its role
-component is missing or stale, the bot repairs the component before registering its persistent
+component or embed is missing or stale, the bot repairs the post before registering its persistent
 callback. Deleted or inaccessible channels and messages are logged with their guild, channel, and
 message IDs; stored records are not deleted automatically.
 

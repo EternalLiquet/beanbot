@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import discord
 from pymongo.errors import OperationFailure
@@ -98,17 +100,23 @@ class FakeCollection:
             (
                 document
                 for document in self.documents
-                if all(document.get(key) == value for key, value in query.items())
+                if all(
+                    document.get(key) in value["$in"]
+                    if isinstance(value, dict)
+                    else document.get(key) == value
+                    for key, value in query.items()
+                )
             ),
             None,
         )
 
-    async def update_one(self, query: dict[str, Any], update: dict[str, Any]) -> None:
+    async def update_one(self, query: dict[str, Any], update: dict[str, Any]) -> SimpleNamespace:
         if self.fail_updates:
             raise OperationFailure("touch failed")
         document = await self.find_one(query)
         if document is not None:
             document.update(update["$set"])
+        return SimpleNamespace(matched_count=int(document is not None))
 
     async def delete_one(self, query: dict[str, Any]) -> None:
         self.documents = [
@@ -225,6 +233,44 @@ def test_initialize_replaces_legacy_migration_index() -> None:
     ]
 
 
+def test_edit_updates_preexisting_dropdown_once_and_preserves_metadata() -> None:
+    collection = FakeCollection()
+    repository = RoleMenuRepository(cast(Any, FakeClient(collection)), "test", "menus")
+    original = RoleMenu(1, 2, 3, "Games", (StoredRole(10, "Raiders", 0),))
+    document = menu_to_document(original)
+    del document["revision"]
+    document.update({"_id": "existing", "custom_metadata": "keep"})
+    metadata = {
+        key: document[key] for key in ("_id", "created_at", "last_accessed", "custom_metadata")
+    }
+    updated = replace(original, label="Events", roles=(StoredRole(11, "Tabletop", 0),), revision=1)
+    reaction = menu_to_document(replace(original, message_id=4, menu_type="reaction"))
+    collection.documents.extend([document, reaction.copy()])
+
+    async def exercise() -> None:
+        assert await repository.get_select_menu(1, 2, 3) == original
+        assert await repository.get_select_menu(1, 2, 4) is None
+        for wrong_target in (
+            replace(updated, guild_id=2),
+            replace(updated, channel_id=1),
+            replace(updated, message_id=4),
+            replace(updated, message_id=5),
+        ):
+            assert not await repository.update_select_menu(wrong_target, expected_revision=0)
+        assert await repository.update_select_menu(updated, expected_revision=0)
+        assert not await repository.update_select_menu(
+            replace(updated, label="Stale"), expected_revision=0
+        )
+        assert await repository.get_select_menus() == (updated,)
+        assert await repository.update_select_menu(
+            replace(updated, revision=2), expected_revision=1
+        )
+
+    asyncio.run(exercise())
+    assert {key: document[key] for key in metadata} == metadata
+    assert collection.documents == [document, reaction]
+
+
 def test_select_menu_role_change_and_response_survive_touch_failure(
     monkeypatch: MonkeyPatch,
 ) -> None:
@@ -240,9 +286,11 @@ def test_select_menu_role_change_and_response_survive_touch_failure(
     async def send_message(content: str, *, ephemeral: bool) -> None:
         response.messages.append((content, ephemeral))
 
-    response.send_message = send_message
+    response.defer = AsyncMock()
     guild = SimpleNamespace(id=1, get_role=lambda role_id: role if role_id == role.id else None)
-    interaction = SimpleNamespace(guild=guild, user=member, response=response)
+    interaction = SimpleNamespace(
+        guild=guild, user=member, response=response, followup=SimpleNamespace(send=send_message)
+    )
     menu = RoleMenu(
         guild_id=1,
         channel_id=2,
@@ -253,6 +301,7 @@ def test_select_menu_role_change_and_response_survive_touch_failure(
     monkeypatch.setattr(views.discord, "Member", FakeMember)
 
     async def exercise() -> None:
+        await repository.save(menu)
         view = SelfRoleMenuView(repository, menu)
         await view.apply_selection(cast(discord.Interaction, interaction), {10})
 

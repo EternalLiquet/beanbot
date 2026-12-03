@@ -8,7 +8,12 @@ from pymongo import ASCENDING, AsyncMongoClient
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import PyMongoError
 
-from beanbot.features.role_menus.models import RoleMenu, menu_from_document, menu_to_document
+from beanbot.features.role_menus.models import (
+    RoleMenu,
+    menu_from_document,
+    menu_to_document,
+    role_documents,
+)
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +87,40 @@ class RoleMenuRepository:
         cursor = self.collection.find({"menu_type": "select"}).sort("message_id", ASCENDING)
         documents = await cursor.to_list(None)
         return tuple(menu_from_document(document) for document in documents)
+
+    async def get_select_menu(
+        self, guild_id: int, channel_id: int, message_id: int
+    ) -> RoleMenu | None:
+        document = await self.collection.find_one(
+            {
+                "menu_type": "select",
+                "guild_id": guild_id,
+                "channel_id": channel_id,
+                "message_id": message_id,
+            }
+        )
+        return menu_from_document(document) if document is not None else None
+
+    async def update_select_menu(self, menu: RoleMenu, *, expected_revision: int) -> bool:
+        # Menus published before the editor existed have no revision field.
+        revision = {"$in": [None, 0]} if expected_revision == 0 else expected_revision
+        result = await self.collection.update_one(
+            {
+                "menu_type": "select",
+                "guild_id": menu.guild_id,
+                "channel_id": menu.channel_id,
+                "message_id": menu.message_id,
+                "revision": revision,
+            },
+            {
+                "$set": {
+                    "roles": role_documents(menu.roles),
+                    "label": menu.label,
+                    "revision": menu.revision,
+                }
+            },
+        )
+        return result.matched_count == 1
 
     async def get_reaction_role_id(
         self,

@@ -31,6 +31,19 @@ class RoleMenu:
     label: str
     roles: tuple[StoredRole, ...]
     menu_type: MenuType = "select"
+    revision: int = 0
+
+
+def role_documents(roles: tuple[StoredRole, ...]) -> list[dict[str, Any]]:
+    return [
+        {
+            "role_id": role.role_id,
+            "role_name": role.role_name,
+            "position": role.position,
+            "emoji_key": role.emoji_key,
+        }
+        for role in roles
+    ]
 
 
 def menu_to_document(menu: RoleMenu) -> dict[str, Any]:
@@ -42,15 +55,8 @@ def menu_to_document(menu: RoleMenu) -> dict[str, Any]:
         "channel_id": menu.channel_id,
         "message_id": menu.message_id,
         "label": menu.label,
-        "roles": [
-            {
-                "role_id": role.role_id,
-                "role_name": role.role_name,
-                "position": role.position,
-                "emoji_key": role.emoji_key,
-            }
-            for role in menu.roles
-        ],
+        **({"revision": menu.revision} if menu.menu_type == "select" else {}),
+        "roles": role_documents(menu.roles),
         "created_at": now,
         "last_accessed": now,
     }
@@ -76,6 +82,7 @@ def menu_from_document(document: Mapping[str, Any]) -> RoleMenu:
         label=str(document.get("label") or "Self-assignable roles"),
         roles=roles,
         menu_type=cast(MenuType, menu_type),
+        revision=int(document.get("revision", 0)),
     )
 
 

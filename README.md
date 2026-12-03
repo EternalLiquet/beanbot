@@ -70,7 +70,9 @@ The Python bot stores self-role menus in `BeanBotPythonDB` by default, leaving t
 `BeanBotDB` untouched. An administrator can run `%rolesetting` and choose up to 20 self-assignable
 roles at once with Discord's role picker. The bot needs the Manage Roles and Embed Links
 permissions, and its highest role must be above every role it assigns. Published role menus are
-persistent across bot restarts.
+persistent across bot restarts. To edit a dropdown in place, run
+`%rolemenuedit <message-link-or-ID> [new label]` in its channel, adjust the preselected roles,
+and press **Save**. The same command is available as `/rolemenuedit` where slash commands are synced.
 
 ### Migrate legacy reaction roles
 

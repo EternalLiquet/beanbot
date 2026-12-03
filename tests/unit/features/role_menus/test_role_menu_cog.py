@@ -13,6 +13,7 @@ from beanbot.features.role_menus import cog as role_menu_cog
 from beanbot.features.role_menus.cog import RoleMenusCog
 from beanbot.features.role_menus.models import RoleMenu, StoredRole
 from beanbot.features.role_menus.repository import RoleMenuRepository
+from beanbot.features.role_menus.views import role_menu_embed
 
 
 def _menu() -> RoleMenu:
@@ -29,11 +30,19 @@ class FakeMessage:
     def __init__(self, components: list[Any] | None = None) -> None:
         self.id = 3
         self.components = components or []
+        self.embeds: list[discord.Embed] = []
         self.edited_view: discord.ui.View | None = None
         self.delete_attempted = False
 
-    async def edit(self, *, view: discord.ui.View) -> None:
+    async def edit(
+        self,
+        *,
+        view: discord.ui.View,
+        embed: discord.Embed,
+        allowed_mentions: discord.AllowedMentions,
+    ) -> None:
         self.edited_view = view
+        self.embeds = [embed]
 
     async def delete(self) -> None:
         self.delete_attempted = True
@@ -115,6 +124,34 @@ def test_startup_reconciliation_repairs_a_disabled_select() -> None:
     assert bot.added_views == [(message.edited_view, menu.message_id)]
 
 
+def test_startup_repairs_label_only_edit_once_with_current_options() -> None:
+    menu = _menu()
+    component = SimpleNamespace(
+        type=discord.ComponentType.string_select,
+        custom_id="beanbot:self-role-menu:3",
+        disabled=False,
+        min_values=1,
+        max_values=1,
+        options=[SimpleNamespace(label="Raiders", value="10")],
+    )
+    message = FakeMessage([SimpleNamespace(children=[component])])
+    message.embeds = [role_menu_embed("Stale title", menu.roles)]
+    bot = FakeBot(FakeChannel(message))
+    cog = RoleMenusCog(cast(BeanBot, bot))
+    cog.repository = cast(RoleMenuRepository, FakeRestoreRepository(menu))
+
+    async def exercise() -> None:
+        await cog.cog_load()
+        assert message.embeds == [role_menu_embed(menu.label, menu.roles)]
+        assert message.edited_view is not None
+        message.edited_view = None
+        await cog.cog_load()
+        assert message.edited_view is None
+        assert bot.added_views[-1][1] == menu.message_id
+
+    asyncio.run(exercise())
+
+
 class FakeFailingRepository:
     def __init__(self) -> None:
         self.delete_attempted = False
@@ -159,6 +196,7 @@ class FakeTopRole:
 class FakeAdminMember:
     id = 50
     top_role = FakeTopRole()
+    guild_permissions = discord.Permissions(manage_roles=True)
 
 
 class FakeAssignableRole:
@@ -183,7 +221,7 @@ def test_initial_message_failure_reports_error_without_saving(
     guild = SimpleNamespace(
         id=1,
         owner_id=member.id,
-        me=SimpleNamespace(top_role=FakeTopRole()),
+        me=SimpleNamespace(top_role=FakeTopRole(), guild_permissions=member.guild_permissions),
     )
     interaction = SimpleNamespace(
         guild=guild,

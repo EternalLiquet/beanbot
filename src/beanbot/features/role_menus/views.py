@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import discord
+from pymongo.errors import PyMongoError
 
-from beanbot.features.role_menus.models import RoleMenu
+from beanbot.features.role_menus.models import RoleMenu, StoredRole
 from beanbot.features.role_menus.repository import RoleMenuRepository
 from beanbot.features.role_menus.service import toggle_member_roles
 
@@ -15,6 +17,23 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 SELF_ROLE_CUSTOM_ID_PREFIX = "beanbot:self-role-menu:"
+
+
+def role_menu_embed(label: str, roles: Sequence[StoredRole]) -> discord.Embed:
+    embed = discord.Embed(
+        title=label,
+        description="Choose one or more roles below. Selecting a role toggles it on or off.",
+    )
+    lines: list[str] = []
+    for role in roles:
+        line = f"• {role.role_name}"
+        if len("\n".join([*lines, line])) > 1024:
+            embed.add_field(name="Available roles", value="\n".join(lines), inline=False)
+            lines.clear()
+        lines.append(line)
+    if lines:
+        embed.add_field(name="Available roles", value="\n".join(lines), inline=False)
+    return embed
 
 
 def self_role_custom_id(message_id: int) -> str:
@@ -90,14 +109,32 @@ class SelfRoleMenuView(discord.ui.View):
             )
             return
 
-        configured_ids = {role.role_id for role in self.menu.roles}
+        # Discord may still display old options after an interrupted admin edit.
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            current = await self.repository.get_select_menu(
+                interaction.guild.id, self.menu.channel_id, self.menu.message_id
+            )
+        except PyMongoError:
+            log.exception("Could not verify self-role menu %s", self.menu.message_id)
+            await interaction.followup.send(
+                "I couldn't verify the current menu. Please try again.", ephemeral=True
+            )
+            return
+        if current is None or not selected_role_ids.issubset(
+            role.role_id for role in current.roles
+        ):
+            await interaction.followup.send(
+                "This menu has changed. Reopen it and choose your roles again.", ephemeral=True
+            )
+            return
         roles = [
             role
-            for role_id in selected_role_ids & configured_ids
+            for role_id in selected_role_ids
             if (role := interaction.guild.get_role(role_id)) is not None
         ]
         if not roles:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Those roles no longer exist.",
                 ephemeral=True,
             )
@@ -112,7 +149,7 @@ class SelfRoleMenuView(discord.ui.View):
                 interaction.user.id,
                 self.menu.message_id,
             )
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "I could not update those roles. Check my role hierarchy and permissions.",
                 ephemeral=True,
             )
@@ -124,10 +161,10 @@ class SelfRoleMenuView(discord.ui.View):
             changes.append("Added: " + ", ".join(role.name for role in result.added))
         if result.removed:
             changes.append("Removed: " + ", ".join(role.name for role in result.removed))
-        await interaction.response.send_message("\n".join(changes), ephemeral=True)
+        await interaction.followup.send("\n".join(changes), ephemeral=True)
 
 
-class RoleMenuBuilderView(discord.ui.View):
+class RoleMenuSetupView(discord.ui.View):
     def __init__(self, cog: RoleMenusCog, author_id: int, label: str) -> None:
         super().__init__(timeout=300)
         self.cog = cog
@@ -143,6 +180,8 @@ class RoleMenuBuilderView(discord.ui.View):
         )
         return False
 
+
+class RoleMenuBuilderView(RoleMenuSetupView):
     @discord.ui.select(
         cls=discord.ui.RoleSelect,
         placeholder="Select all self-assignable roles",
@@ -163,3 +202,61 @@ class RoleMenuBuilderView(discord.ui.View):
                 view=None,
             )
             self.stop()
+
+
+class RoleMenuEditView(RoleMenuSetupView):
+    def __init__(
+        self, cog: RoleMenusCog, author_id: int, label: str, menu: RoleMenu, guild: discord.Guild
+    ) -> None:
+        super().__init__(cog, author_id, label)
+        self.menu = menu
+        self.saving = False
+        defaults = [role for stored in menu.roles if (role := guild.get_role(stored.role_id))]
+        self.select_roles.default_values = defaults
+        self.role_ids = tuple(role.id for role in defaults)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.saving or self.is_finished():
+            await interaction.response.send_message(
+                "This editor is already closing or saving.", ephemeral=True
+            )
+            return False
+        return await super().interaction_check(interaction)
+
+    @discord.ui.select(
+        cls=discord.ui.RoleSelect,
+        placeholder="Choose the roles this menu will offer",
+        min_values=1,
+        max_values=20,
+    )
+    async def select_roles(
+        self, interaction: discord.Interaction, select: discord.ui.RoleSelect[RoleMenuEditView]
+    ) -> None:
+        selected = {role.id: role for role in select.values}
+        # Keep surviving options in their published order and append new ones.
+        kept = [role.role_id for role in self.menu.roles if role.role_id in selected]
+        self.role_ids = tuple(dict.fromkeys([*kept, *selected]))
+        select.default_values = [selected[role_id] for role_id in self.role_ids]
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(label="Save", style=discord.ButtonStyle.success)
+    async def save(
+        self, interaction: discord.Interaction, button: discord.ui.Button[RoleMenuEditView]
+    ) -> None:
+        self.saving = True
+        try:
+            await interaction.response.defer()
+            if await self.cog.edit_role_menu(interaction, self.menu, self.label, self.role_ids):
+                self.stop()
+                await interaction.edit_original_response(
+                    content="Self-role menu updated.", view=None
+                )
+        finally:
+            self.saving = False
+
+    @discord.ui.button(label="Cancel")
+    async def cancel(
+        self, interaction: discord.Interaction, button: discord.ui.Button[RoleMenuEditView]
+    ) -> None:
+        self.stop()
+        await interaction.response.edit_message(content="Edit canceled.", view=None)
